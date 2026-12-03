@@ -51,6 +51,9 @@ pub(crate) fn host_model(provider: &str, model: Option<&str>) -> Result<String, 
     let model = model
         .filter(|value| !value.trim().is_empty())
         .ok_or("Choose a model on the remote machine before sending")?;
+    if !Kind::from_id(provider).allows_model(model) {
+        return Err("Choose a Gemini model for Antigravity before sending.".into());
+    }
     Ok(if model.starts_with(&format!("{provider}:")) {
         model.into()
     } else {

@@ -71,7 +71,7 @@ describe.each(providers)("$id ACP protocol", ({ id, protocol, mode, blocks, mode
   it("resolves config IDs by category without selecting the provider", () => {
     const options = protocol.readConfigOptions([
       null, {}, { id: "provider", category: "model" },
-      { id: "model_picker", category: "model", currentValue: "m1" },
+      { id: "model_picker", category: "model", currentValue: "gemini-pro" },
       { id: "thinking", category: "thought_level", currentValue: "high" },
     ]);
     expect(options).toHaveLength(3);
@@ -87,7 +87,8 @@ describe.each(providers)("$id ACP protocol", ({ id, protocol, mode, blocks, mode
     const models = protocol.modelsFromSessionNew({ configOptions: [
       { id: "model", category: "model", options: [
         { group: "provider", options: [
-          { value: "m1", name: "Model One" }, { value: "m2", name: "Model Two" },
+          { value: "claude-sonnet-5-5", name: "Claude Sonnet" }, { value: "other-vendor", name: "Gemini lookalike" },
+          { value: "gemini-pro", name: "Model One" }, { value: "gemini-flash", name: "Model Two" },
         ] },
       ] },
       { id: "thinking", category: "thought_level", currentValue: "high", options: [
@@ -95,8 +96,8 @@ describe.each(providers)("$id ACP protocol", ({ id, protocol, mode, blocks, mode
         { value: "max", name: "Max" },
       ] },
     ] });
-    expect(models.map((model) => model.id)).toEqual([`${id}:m1`, `${id}:m2`]);
-    expect(models[0]).toMatchObject({ harness: id, name: "Model One", nativeId: "m1",
+    expect(models.map((model) => model.id)).toEqual([`${id}:gemini-pro`, `${id}:gemini-flash`]);
+    expect(models[0]).toMatchObject({ harness: id, name: "Model One", nativeId: "gemini-pro",
       settings: [{ id: "effort", value: "high", options: [
         { value: "low", label: "Low" }, { value: "high", label: "High" },
         { value: "max", label: "Max" },
@@ -107,6 +108,7 @@ describe.each(providers)("$id ACP protocol", ({ id, protocol, mode, blocks, mode
 
   it("falls back to top-level ACP models without inventing reasoning controls", () => {
     expect(protocol.modelsFromSessionNew({ models: { availableModels: [
+      { modelId: "claude-opus-5-5", name: "Claude Opus" },
       { modelId: "gemini-pro-agent", name: "Gemini 3.1 Pro (High)" },
     ] } })).toEqual([{
       id: `${id}:gemini-pro-agent`, harness: id, nativeId: "gemini-pro-agent",

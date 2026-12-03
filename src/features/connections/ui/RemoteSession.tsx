@@ -12,7 +12,7 @@ import type {
 } from "../../sessions/model/session";
 import { uploadRemoteAttachments } from "../model/remoteAttachments";
 import { temporaryWorktreeBranchName } from "../../source-control/model/worktrees";
-import type { AgentModel } from "../../sessions/model/models";
+import { isAntigravityGeminiModel, type AgentModel } from "../../sessions/model/models";
 import {
   ModelSourceContext,
   type ModelSource,
@@ -442,8 +442,12 @@ function ConnectedRemoteSession({
     })
       .then((value) => {
         if (disposed) return;
-        cachedCatalogs.set(catalogKey(machine.id, project.projectId), value);
-        setCatalog(value);
+        const models = value.models.antigravity;
+        const catalog = models
+          ? { ...value, models: { ...value.models, antigravity: models.filter(isAntigravityGeminiModel) } }
+          : value;
+        cachedCatalogs.set(catalogKey(machine.id, project.projectId), catalog);
+        setCatalog(catalog);
         setCatalogError("");
       })
       .catch((reason) => {
@@ -539,6 +543,14 @@ function ConnectedRemoteSession({
     followup?: HostCommand,
   ): Promise<CommandReceipt | undefined> => {
     if (sendingRef.current) return undefined;
+    if (
+      (command.type === "send" || command.type === "compact") &&
+      configuration.harness === "antigravity" &&
+      !isAntigravityGeminiModel(configuration.model)
+    ) {
+      setError("Choose an available Gemini model for Antigravity in the model picker.");
+      return undefined;
+    }
     const version = bindingVersion.current;
     sendingRef.current = true;
     setSending(true);

@@ -68,9 +68,10 @@ vi.mock("../../core/child", () => ({
       const setup = {
         sessionId: "provider-session",
         modes: mock.setupModes,
+        models: { currentModelId: "gemini-pro", availableModels: [{ modelId: "gemini-pro" }, { modelId: "gemini-flash" }] },
         configOptions: mock.setupConfigOptions ?? [
-          { id: "model", category: "model", currentValue: "m1", options: [
-            { value: "m1", name: "Model One" }, { value: "m2", name: "Model Two" },
+          { id: "model", category: "model", currentValue: "gemini-pro", options: [
+            { value: "gemini-pro", name: "Model One" }, { value: "gemini-flash", name: "Model Two" },
           ] },
           { id: "thinking", category: "thought_level", currentValue: "low", options: [
             { value: "low", name: "Low" }, { value: "high", name: "High" },
@@ -141,7 +142,7 @@ describe.each(providers)("$id offline ACP transport", (provider) => {
     mock.spawn.mockClear();
     mock.kill.mockClear();
     events = [];
-    input = { sessionId: "thread", cwd: "/repo", model: `${provider.id}:m1`, text: "hi",
+    input = { sessionId: "thread", cwd: "/repo", model: `${provider.id}:gemini-pro`, text: "hi",
       runtimeMode: "supervised", onEvent: (event) => events.push(event) };
   });
   afterEach(async () => {
@@ -321,7 +322,7 @@ describe.each(providers)("$id offline ACP transport", (provider) => {
     const first = provider.refresh();
     expect(provider.refresh()).toBe(first);
     await first;
-    expect(modelsFor(provider.id).map((model) => model.nativeId)).toEqual(["m1", "m2"]);
+    expect(modelsFor(provider.id).map((model) => model.nativeId)).toEqual(["gemini-pro", "gemini-flash"]);
     const probeId = mock.spawn.mock.calls
       .map(([id]) => id as string)
       .find((id) => id.startsWith(`monocode-${provider.id}-probe-`));
@@ -338,7 +339,7 @@ describe.each(providers)("$id offline ACP transport", (provider) => {
     expect(mock.listeners.has(probeId!)).toBe(false);
     mock.fail.add("session/new");
     await provider.refresh();
-    expect(modelsFor(provider.id).map((model) => model.nativeId)).toEqual(["m1", "m2"]);
+    expect(modelsFor(provider.id).map((model) => model.nativeId)).toEqual(["gemini-pro", "gemini-flash"]);
     expect(mock.sent.some((m) => m.method === "authenticate")).toBe(false);
   });
 
@@ -638,6 +639,41 @@ describe.each(providers)("$id offline ACP transport", (provider) => {
     expect(events.some((e) => e.type === "message.completed")).toBe(true);
   });
 
+  it("blocks a saved Claude model before configuring it or sending a prompt", async () => {
+    mock.autoPrompt = true;
+    await expect(provider.send({ ...input, model: "antigravity:claude-opus-5-5" })).rejects.toThrow("Choose an available Gemini");
+    expect(mock.sent.some((m) => m.method === "session/set_config_option" || m.method === "session/prompt")).toBe(false);
+  });
+
+  it("switches a non-Gemini default and ignores saved overrides of the model selector", async () => {
+    mock.autoPrompt = true;
+    mock.setupConfigOptions = [{ id: "generation_model", category: "model", currentValue: "claude-sonnet-5-5",
+      options: [{ value: "claude-sonnet-5-5" }, { value: "gemini-pro" }] }];
+    await provider.send({ ...input, model: "antigravity:default", modelSettings: { generation_model: "claude-sonnet-5-5" } });
+    expect(mock.sent.filter((m) => m.method === "session/set_config_option").map((m) => m.params?.value)).toEqual(["gemini-pro"]);
+    expect(mock.sent.some((m) => m.method === "session/prompt")).toBe(true);
+  });
+
+  it("stops if the runtime still reports Claude after accepting a Gemini selection", async () => {
+    mock.autoPrompt = true;
+    mock.setConfigResult = { configOptions: [{ id: "model", category: "model", currentValue: "claude-opus-5-5" }] };
+    await expect(provider.send({ ...input, model: "antigravity:gemini-flash" })).rejects.toThrow("Choose an available Gemini");
+    expect(mock.sent.some((m) => m.method === "session/prompt")).toBe(false);
+  });
+
+  it("preserves a model notification that arrives before the selection acknowledgement", async () => {
+    mock.silent.add("session/set_config_option");
+    const turn = provider.send({ ...input, model: "antigravity:gemini-flash" });
+    await vi.waitFor(() => expect(mock.sent.some((m) => m.method === "session/set_config_option")).toBe(true));
+    const select = mock.sent.find((m) => m.method === "session/set_config_option")!;
+    childListener()(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: {
+      sessionId: "provider-session", update: { sessionUpdate: "current_model_update", currentModelId: "claude-opus-5-5" },
+    } }));
+    childListener()(JSON.stringify({ jsonrpc: "2.0", id: select.id, result: {} }));
+    await expect(turn).rejects.toThrow("Choose an available Gemini");
+    expect(mock.sent.some((m) => m.method === "session/prompt")).toBe(false);
+  });
+
   it("skips only the unadvertised option, still applying advertised settings", async () => {
     mock.setupConfigOptions = [
       { id: "thinking", category: "thought_level", currentValue: "low", options: [
@@ -647,7 +683,7 @@ describe.each(providers)("$id offline ACP transport", (provider) => {
     mock.autoPrompt = true;
     await provider.send({
       ...input,
-      model: `${provider.id}:m2`,
+      model: `${provider.id}:gemini-flash`,
       modelSettings: { effort: "high" },
     });
     const sets = mock.sent.filter((m) => m.method === "session/set_config_option");
@@ -672,8 +708,8 @@ describe.each(providers)("$id offline ACP transport", (provider) => {
 
   it("advertises config-options support and encodes boolean options typed", async () => {
     mock.setupConfigOptions = [
-      { id: "model", category: "model", currentValue: "m1", options: [
-        { value: "m1", name: "Model One" }, { value: "m2", name: "Model Two" },
+      { id: "model", category: "model", currentValue: "gemini-pro", options: [
+        { value: "gemini-pro", name: "Model One" }, { value: "gemini-flash", name: "Model Two" },
       ] },
       { id: "fast", type: "boolean", currentValue: false },
     ];
@@ -693,9 +729,9 @@ describe.each(providers)("$id offline ACP transport", (provider) => {
     mock.autoPrompt = true;
     await provider.send({ ...input, modelSettings: { effort: "high" } });
     mock.sent.length = 0;
-    await provider.send({ ...input, model: `${provider.id}:m2` });
+    await provider.send({ ...input, model: `${provider.id}:gemini-flash` });
     expect(mock.sent.find((m) => m.method === "session/set_config_option")?.params)
-      .toMatchObject({ configId: "model", value: "m2" });
+      .toMatchObject({ configId: "model", value: "gemini-flash" });
   });
 
   it("preserves config options after a malformed config update", async () => {
@@ -814,7 +850,7 @@ describe.each(providers)("$id offline ACP transport", (provider) => {
 
   it("recycles the transport when a cancel lands during configuration", async () => {
     mock.silent.add("session/set_config_option");
-    const first = provider.send({ ...input, model: `${provider.id}:m2` });
+    const first = provider.send({ ...input, model: `${provider.id}:gemini-flash` });
     await vi.waitFor(() =>
       expect(mock.sent.some((m) => m.method === "session/set_config_option")).toBe(true),
     );

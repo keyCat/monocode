@@ -9,6 +9,7 @@ use std::collections::VecDeque;
 const DRAIN_QUIET: Duration = Duration::from_secs(8);
 /// Bound a stuck yielded turn, but report a timeout rather than false success.
 const DRAIN_LIMIT: Duration = Duration::from_secs(60 * 60);
+const CHOOSE_GEMINI: &str = "Choose an available Gemini model for Antigravity in the model picker.";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Stage {
@@ -55,6 +56,8 @@ pub(super) struct State {
     last_text: bool,
     question_calls: std::collections::HashSet<String>,
     question_answer: Option<String>,
+    /// Runtime model, including an in-flight selection that must succeed before prompting.
+    antigravity_model: Option<String>,
     spent_effort: bool,
     probe_models: VecDeque<String>,
     probe_budget: Option<Instant>,
@@ -363,6 +366,16 @@ impl Protocol {
         params: Value,
         stdin: &mut impl Write,
     ) -> Result<(), String> {
+        if self.request.kind == Kind::Antigravity
+            && stage == Stage::Prompt
+            && !self
+                .acp
+                .antigravity_model
+                .as_deref()
+                .is_some_and(|id| Kind::Antigravity.allows_model(id))
+        {
+            return Err(CHOOSE_GEMINI.into());
+        }
         self.acp.sequence += 1;
         self.acp.stage = stage;
         self.acp.pending_method = method;
@@ -458,6 +471,9 @@ impl Protocol {
     fn acp_next(&mut self, stdin: &mut impl Write) -> Result<(), String> {
         if let Some((method, params)) = self.acp.options.pop_front() {
             if method == "session/set_config_option"
+                && !(self.request.kind == Kind::Antigravity
+                    && antigravity_model_option(&self.acp.setup)
+                        .is_some_and(|option| params["configId"] == config_id(option)))
                 && self.acp.setup["configOptions"]
                     .as_array()
                     .is_some_and(|options| {
@@ -566,6 +582,9 @@ impl Protocol {
         {
             self.acp.mode = Some(mode);
         }
+        if kind == Kind::Antigravity {
+            return self.acp_select_antigravity_model(setup);
+        }
         let config = setup["configOptions"]
             .as_array()
             .cloned()
@@ -619,8 +638,8 @@ impl Protocol {
                     "session/set_config_option",
                     json!({"sessionId":self.acp.session,"configId":"model","value":model}),
                 ));
-            } else if matches!(kind, Kind::Antigravity | Kind::Devin) {
-                // These servers only accept config options they advertised.
+            } else if kind == Kind::Devin {
+                // Devin only accepts config options it advertised.
             } else {
                 self.acp.options.push_back((
                     "session/set_model",
@@ -630,6 +649,59 @@ impl Protocol {
         }
         Ok(())
     }
+    fn acp_select_antigravity_model(&mut self, setup: &Value) -> Result<(), String> {
+        let current = self.acp.antigravity_model.as_deref();
+        let requested = self
+            .request
+            .model
+            .as_deref()
+            .map(|id| id.strip_prefix("antigravity:").unwrap_or(id))
+            .filter(|id| *id != "default" && !id.is_empty());
+        let target = match requested {
+            Some(id) if !Kind::Antigravity.allows_model(id) => return Err(CHOOSE_GEMINI.into()),
+            Some(id) if Some(id) == current => return Ok(()),
+            Some(id) => id.to_owned(),
+            None if current.is_some_and(|id| Kind::Antigravity.allows_model(id)) => return Ok(()),
+            None => {
+                crate::catalog::acp_models(Kind::Antigravity, setup)
+                    .into_iter()
+                    .next()
+                    .ok_or(CHOOSE_GEMINI)?
+                    .id
+            }
+        };
+        let session = &self.acp.session;
+        let change = if let Some(option) = antigravity_model_option(setup) {
+            let mut choices = Vec::new();
+            config_choices(&option["options"], &mut choices);
+            if !choices.is_empty() && !choices.contains(&target) {
+                return Err(CHOOSE_GEMINI.into());
+            }
+            (
+                "session/set_config_option",
+                json!({"sessionId":session,"configId":config_id(option),"value":target}),
+            )
+        } else if setup["models"]["availableModels"]
+            .as_array()
+            .is_some_and(|rows| {
+                rows.iter()
+                    .any(|row| row["modelId"].as_str() == Some(&target))
+            })
+        {
+            (
+                "session/set_model",
+                json!({"sessionId":session,"modelId":target}),
+            )
+        } else {
+            return Err(CHOOSE_GEMINI.into());
+        };
+        // A rejected change aborts the turn. Model notifications and the reply can
+        // override the selection before the next prompt, including on warm reuse.
+        self.acp.antigravity_model = Some(target);
+        self.acp.options.push_back(change);
+        Ok(())
+    }
+
     fn acp_settings(&mut self, setup: &Value) {
         let kind = self.request.kind;
         let settings = &self.request.settings;
@@ -682,6 +754,9 @@ impl Protocol {
                 continue;
             };
             let config_id = config_id(option);
+            if kind == Kind::Antigravity && option["category"] == "model" {
+                continue;
+            }
             if matches!(config_id, "provider" | "model" | "mode") || !resolved.insert(config_id) {
                 continue;
             }
@@ -946,10 +1021,12 @@ impl Protocol {
             } else if matches!(
                 method,
                 "session/update" | "_x.ai/session_notification" | "x.ai/session_notification"
-            ) && matches!(
+            ) && (matches!(
                 self.acp.stage,
                 Stage::Prompt | Stage::Drain | Stage::Background
-            ) {
+            ) || (self.request.kind == Kind::Antigravity
+                && self.acp.stage == Stage::Configure))
+            {
                 // session/load may replay the entire history. Only live prompt updates render.
                 if v["params"]["sessionId"]
                     .as_str()
@@ -959,8 +1036,24 @@ impl Protocol {
                 }
                 let params = v["params"].get("notification").unwrap_or(&v["params"]);
                 let update = params.get("update").unwrap_or(params);
-                self.acp_update(update, &mut events);
-                self.acp_question(update, &mut events);
+                if self.request.kind == Kind::Antigravity
+                    && matches!(
+                        update["sessionUpdate"].as_str(),
+                        Some(
+                            "current_model_update"
+                                | "config_option_update"
+                                | "config_options_update"
+                        )
+                    )
+                {
+                    if let Some(id) = reported_antigravity_model(update) {
+                        self.acp.antigravity_model = Some(id.to_owned());
+                    }
+                }
+                if self.acp.stage != Stage::Configure {
+                    self.acp_update(update, &mut events);
+                    self.acp_question(update, &mut events);
+                }
             }
             return Ok(events);
         }
@@ -1091,7 +1184,14 @@ impl Protocol {
                 } else {
                     self.acp.setup = result.clone();
                     events.push(Event::SessionId(self.acp.session.clone()));
-                    if let Some(model) = result["models"]["currentModelId"].as_str() {
+                    if self.request.kind == Kind::Antigravity {
+                        self.acp.antigravity_model =
+                            reported_antigravity_model(result).map(str::to_owned);
+                    }
+                    if let Some(model) = result["models"]["currentModelId"]
+                        .as_str()
+                        .filter(|id| self.request.kind.allows_model(id))
+                    {
                         events.push(Event::Model(model.into()));
                     }
                     self.acp_options(result)?;
@@ -1099,6 +1199,11 @@ impl Protocol {
                 }
             }
             Stage::Configure => {
+                if let (Kind::Antigravity, Some(id)) =
+                    (self.request.kind, reported_antigravity_model(result))
+                {
+                    self.acp.antigravity_model = Some(id.to_owned());
+                }
                 if result["configOptions"].is_array() {
                     self.acp.setup["configOptions"] = result["configOptions"].clone();
                 }
@@ -1411,6 +1516,24 @@ impl Protocol {
             )
         }
     }
+}
+
+fn antigravity_model_option(setup: &Value) -> Option<&Value> {
+    let options = setup["configOptions"].as_array()?;
+    let mut selectable = options
+        .iter()
+        .filter(|o| o["type"] != "boolean" && config_id(o) != "provider");
+    selectable
+        .clone()
+        .find(|o| config_id(o) == "model")
+        .or_else(|| selectable.find(|o| o["category"] == "model"))
+}
+
+fn reported_antigravity_model(setup: &Value) -> Option<&str> {
+    antigravity_model_option(setup)
+        .and_then(|option| option["currentValue"].as_str())
+        .or_else(|| setup["models"]["currentModelId"].as_str())
+        .or_else(|| setup["currentModelId"].as_str())
 }
 
 /// Choose an advertised Antigravity permission mode, retaining legacy IDs when none are listed.
@@ -1781,7 +1904,7 @@ mod tests {
             let mut out = Vec::new();
             p.acp_session(&mut out).unwrap();
             let new = last(&mut out);
-            p.frame(json!({"id":new["id"],"result":{"sessionId":"s","modes":{"availableModes":[{"id":"default"},{"id":"accept-edits"},{"id":"plan"}]}}}), &mut out).unwrap();
+            p.frame(json!({"id":new["id"],"result":{"sessionId":"s","models":{"currentModelId":"gemini-pro"},"modes":{"availableModes":[{"id":"default"},{"id":"accept-edits"},{"id":"plan"}]}}}), &mut out).unwrap();
             let set_mode = last(&mut out);
             assert_eq!(set_mode["method"], "session/set_mode");
             assert_eq!(set_mode["params"]["modeId"], mode);
@@ -1825,8 +1948,89 @@ mod tests {
     }
 
     #[test]
+    fn antigravity_stops_before_prompt_for_a_saved_third_party_or_unknown_default() {
+        for requested in [
+            Some("antigravity:claude-opus-5-5"),
+            Some("another-vendor"),
+            None,
+        ] {
+            let mut p = protocol(Kind::Antigravity);
+            p.request.model = requested.map(str::to_owned);
+            let mut out = Vec::new();
+            p.acp_session(&mut out).unwrap();
+            let new = last(&mut out);
+            let error = p
+                .frame(
+                    json!({"id": new["id"], "result": {
+                        "sessionId":"s", "models":{"currentModelId":"claude-opus-5-5"}
+                    }}),
+                    &mut out,
+                )
+                .unwrap_err();
+            assert_eq!(error, CHOOSE_GEMINI);
+            assert!(out.is_empty());
+        }
+    }
+
+    #[test]
+    fn antigravity_switches_a_third_party_default_and_checks_the_effective_model() {
+        for (effective, notified) in [
+            ("gemini-pro", false),
+            ("claude-sonnet-5-5", false),
+            ("claude-sonnet-5-5", true),
+        ] {
+            let mut p = protocol(Kind::Antigravity);
+            let option = |id: &str| {
+                json!({"id":"generation_model","category":"model","currentValue":id,
+                "options":[{"value":"claude-sonnet-5-5"},{"value":"gemini-pro"}]})
+            };
+            p.request
+                .settings
+                .model_settings
+                .insert("generation_model".into(), "claude-sonnet-5-5".into());
+            let mut out = Vec::new();
+            p.acp_session(&mut out).unwrap();
+            let new = last(&mut out);
+            p.frame(
+                json!({"id":new["id"],"result":{"sessionId":"s",
+                "configOptions":[option("claude-sonnet-5-5")]}}),
+                &mut out,
+            )
+            .unwrap();
+            let select = last(&mut out);
+            assert_eq!(select["method"], "session/set_config_option");
+            assert_eq!(select["params"]["value"], "gemini-pro");
+            let reply = if notified {
+                p.frame(
+                    json!({"method":"session/update","params":{"sessionId":"s","update":{
+                        "sessionUpdate":"current_model_update","currentModelId":effective
+                    }}}),
+                    &mut out,
+                )
+                .unwrap();
+                json!({})
+            } else {
+                json!({"configOptions":[option(effective)]})
+            };
+            p.frame(json!({"id":select["id"],"result":reply}), &mut out)
+                .unwrap();
+            let mode = last(&mut out);
+            assert_eq!(mode["method"], "session/set_mode");
+            let result = p.frame(json!({"id":mode["id"],"result":{}}), &mut out);
+            if effective == "gemini-pro" {
+                result.unwrap();
+                assert_eq!(last(&mut out)["method"], "session/prompt");
+            } else {
+                assert_eq!(result.unwrap_err(), CHOOSE_GEMINI);
+                assert!(out.is_empty());
+            }
+        }
+    }
+
+    #[test]
     fn antigravity_ask_question_opens_a_form_and_answers_after_the_yield() {
         let mut p = protocol(Kind::Antigravity);
+        p.acp.antigravity_model = Some("gemini-pro".into());
         p.acp.stage = Stage::Prompt;
         p.acp.session = "s".into();
         p.acp.sequence = 7;
@@ -1919,6 +2123,7 @@ mod tests {
     #[test]
     fn antigravity_warm_turn_does_not_reuse_question_ids_or_answers() {
         let mut p = protocol(Kind::Antigravity);
+        p.acp.antigravity_model = Some("gemini-pro".into());
         p.acp.session = "s".into();
         p.acp.question_calls.insert("ask".into());
         p.acp.question_answer = Some("answer from the previous turn".into());
@@ -1950,6 +2155,7 @@ mod tests {
     #[test]
     fn antigravity_skipping_a_yielded_question_does_not_select_a_default() {
         let mut p = protocol(Kind::Antigravity);
+        p.acp.antigravity_model = Some("gemini-pro".into());
         p.acp.stage = Stage::Drain;
         p.acp.session = "s".into();
         let mut events = Vec::new();
@@ -2256,7 +2462,7 @@ mod tests {
             p.acp_session(&mut out).unwrap();
             let new = last(&mut out);
             assert_eq!(new["method"], "session/new");
-            let events = p.frame(json!({"id":new["id"],"result":{"sessionId":"s","models":{"currentModelId":"m"}}}),&mut out).unwrap();
+            let events = p.frame(json!({"id":new["id"],"result":{"sessionId":"s","models":{"currentModelId":"gemini-pro"}}}),&mut out).unwrap();
             assert!(events.contains(&Event::SessionId("s".into())));
             loop {
                 let request = last(&mut out);

@@ -21,7 +21,7 @@ export function refreshAntigravityCatalog(): Promise<void> {
   if (inflight) return inflight;
   inflight = discoverAntigravityModels()
     .then((models) => {
-      if (models.length > 0) setHarnessModels("antigravity", models);
+      setHarnessModels("antigravity", models);
     })
     .catch((error: unknown) => {
       // Preserve the last live catalog (or startup seeds) when offline/logged out.

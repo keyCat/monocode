@@ -114,7 +114,13 @@ fn remote_catalog_response(value: &Value, providers: Vec<Kind>) -> Result<Remote
                 .iter()
                 .filter_map(|row| {
                     let id = row["id"].as_str()?;
-                    if row["hidden"] == true || !seen.insert(id) {
+                    if row["hidden"] == true
+                        || !kind.allows_model(id)
+                        || row["nativeId"]
+                            .as_str()
+                            .is_some_and(|native| !kind.allows_model(native))
+                        || !seen.insert(id)
+                    {
                         return None;
                     }
                     let mut model = model(id, row["name"].as_str().unwrap_or(id));
@@ -291,7 +297,7 @@ pub fn models_for(kind: Kind, account: &crate::accounts::Profile) -> Result<Vec<
     } else if kind == Kind::Devin {
         provider::devin::catalog_models(&value)
     } else if kind.is_acp() {
-        acp_models(&value)
+        acp_models(kind, &value)
     } else if kind.is_pi() {
         pi_models(kind, &value)
     } else if kind == Kind::Claude {
@@ -416,7 +422,7 @@ fn leaves<'a>(values: &'a Value, out: &mut Vec<&'a Value>) {
         }
     }
 }
-fn acp_models(value: &Value) -> Vec<Model> {
+pub(crate) fn acp_models(kind: Kind, value: &Value) -> Vec<Model> {
     let configs: Vec<_> = value["configOptions"]
         .as_array()
         .into_iter()
@@ -475,7 +481,7 @@ fn acp_models(value: &Value) -> Vec<Model> {
                 .or_else(|| row["value"].as_str())
                 .or_else(|| row["modelId"].as_str())
                 .or_else(|| row["id"].as_str())?;
-            if !seen.insert(id.to_owned()) || row["hidden"] == true {
+            if !kind.allows_model(id) || !seen.insert(id.to_owned()) || row["hidden"] == true {
                 return None;
             }
             let mut model = model(
@@ -934,16 +940,48 @@ mod tests {
         assert!(!catalog.models.contains_key(&Kind::Cursor));
     }
     #[test]
+    fn antigravity_catalogs_keep_only_gemini_ids_locally_and_on_older_hosts() {
+        let grouped = json!({"configOptions":[{"id":"model","options":[{"group":"Models","options":[
+            {"value":"claude-opus-5-5","name":"Gemini lookalike"},{"value":"gemini-pro-orchestrator"},
+            {"value":"unknown-model"}
+        ]}]}]});
+        let legacy = json!({"models":{"availableModels":[
+            {"modelId":"claude-sonnet-5-5"},{"modelId":"gemini-pro-orchestrator"}
+        ]}});
+        for setup in [grouped, legacy] {
+            let rows = acp_models(Kind::Antigravity, &setup);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].id, "gemini-pro-orchestrator");
+            assert!(acp_models(Kind::Cursor, &setup).len() > 1);
+        }
+        let remote = remote_catalog_response(
+            &json!({"models":{"antigravity":[
+            {"id":"antigravity:claude-opus-5-5"},{"id":"antigravity:gemini-alias","nativeId":"claude-sonnet-5-5"},
+            {"id":"antigravity:gemini-pro"}
+        ]},"errors":{}}),
+            vec![Kind::Antigravity],
+        )
+        .unwrap();
+        let rows = &remote.models[&Kind::Antigravity];
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, "antigravity:gemini-pro");
+    }
+
+    #[test]
     fn acp_catalogs_accept_grouped_options_and_legacy_models() {
-        let rows = acp_models(&json!({"configOptions":[
-            {"id":"model","category":"model","currentValue":"a","options":[{"group":"Anthropic","options":[{"value":"a","name":"A"},{"value":"b","name":"B"}]}]},
-            {"id":"thought_level","currentValue":"high","options":[{"value":"low"},{"value":"high"}]}
-        ]}));
+        let rows = acp_models(
+            Kind::Cursor,
+            &json!({"configOptions":[
+                {"id":"model","category":"model","currentValue":"a","options":[{"group":"Anthropic","options":[{"value":"a","name":"A"},{"value":"b","name":"B"}]}]},
+                {"id":"thought_level","currentValue":"high","options":[{"value":"low"},{"value":"high"}]}
+            ]}),
+        );
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].name, "A");
         assert!(rows[0].default);
         assert_eq!(rows[0].efforts, vec!["low", "high"]);
         let rows = acp_models(
+            Kind::Cursor,
             &json!({"models":{"currentModelId":"x","availableModels":[{"modelId":"x","name":"X"},{"modelId":"x","name":"Duplicate"}]}}),
         );
         assert_eq!(rows.len(), 1);
@@ -964,6 +1002,7 @@ mod tests {
     #[test]
     fn parameterized_cursor_catalog_keeps_thinking_and_context_controls() {
         let rows = acp_models(
+            Kind::Cursor,
             &json!({"models":[{"value":"opus","name":"Opus","configOptions":[
                 {"id":"thinking","category":"thought_level","name":"Thinking","currentValue":"false","options":[{"value":"false","name":"Off"},{"value":"true","name":"On"}]},
                 {"id":"context","name":"Context window","currentValue":"300k","options":[{"value":"300k","name":"300K"},{"value":"1m","name":"1M"}]}

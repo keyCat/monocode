@@ -1,5 +1,6 @@
 import { promptBlocks, type PromptContentBlock } from "../../../../features/sessions/model/attachments";
 import type { AgentModel, ModelSetting, ModelSettingChoice } from "../../../../features/sessions/model/models";
+import { isAntigravityGeminiModel } from "../../../../features/sessions/model/models";
 import type { Attachment, RuntimeMode, ToolPreview } from "../../../../features/sessions/model/session";
 import { normalizeTaskListStatus } from "../../../../features/sessions/model/taskList";
 import type { ApprovalDecision, HarnessEvent } from "../../core/types";
@@ -297,7 +298,7 @@ export function modelsFromSessionNew(raw: unknown): AgentModel[] {
     const value = stringField(model ?? {}, "modelId");
     return value ? [{ value, label: String(model?.name ?? value) }] : [];
   });
-  return [...new Map(models.map(({ value, label }) => [value, {
+  return [...new Map(models.filter(({ value }) => isAntigravityGeminiModel(value)).map(({ value, label }) => [value, {
     id: `antigravity:${value}`,
     harness: "antigravity" as const,
     name: label,

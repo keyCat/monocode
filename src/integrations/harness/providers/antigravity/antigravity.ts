@@ -1,4 +1,4 @@
-import { nativeModelId } from "../../../../features/sessions/model/models";
+import { isAntigravityGeminiModel, nativeModelId } from "../../../../features/sessions/model/models";
 import { AcpSubagents } from "../../core/acpSubagents";
 import type { RuntimeMode } from "../../../../features/sessions/model/session";
 import { AcpClient, type AcpHandlers } from "../../core/acp";
@@ -14,6 +14,7 @@ import {
   asRecord,
   eventsFromAcpUpdate,
   extractModelConfigId,
+  modelsFromSessionNew,
   antigravityModeId,
   antigravityPromptBlocks,
   antigravitySpawnCwd,
@@ -37,6 +38,7 @@ type SessionSetupResult = {
   session_id?: string;
   configOptions?: unknown;
   modes?: unknown;
+  models?: { currentModelId?: string };
 };
 
 type Live = {
@@ -49,6 +51,8 @@ type Live = {
   acpSessionId: string;
   cwd: string;
   modelConfigId: string;
+  activeModelId?: string;
+  legacyModelIds: string[];
   configOptions: SessionConfigOption[];
   /** Standard ACP mode IDs retained from new, resumed, or loaded session setup. */
   availableModes?: string[];
@@ -78,6 +82,7 @@ const INIT_TIMEOUT_MS = 12_000;
 const SESSION_TIMEOUT_MS = 45_000;
 const CONTROL_TIMEOUT_MS = 15_000;
 const PROMPT_TIMEOUT_MS = 30 * 60_000;
+const CHOOSE_GEMINI = "Choose an available Gemini model for Antigravity in the model picker.";
 // Antigravity answers session/prompt only after its post-turn work (trajectory
 // idle + external hooks) finishes, so a wedged server never resolves it. Silence
 // is ambiguous — a long quiet tool call is legitimate — so past this point we
@@ -552,6 +557,8 @@ async function startLive(input: SendTurnInput, life: number): Promise<Live> {
     if (retired()) throw new Error("Antigravity session stopped during startup");
 
     const configOptions = readConfigOptions(setup?.configOptions);
+    const modelConfigId = extractModelConfigId(configOptions);
+    const currentModel = configOptions.find((option) => option.id === modelConfigId)?.currentValue;
     const live: Live = {
       threadId: input.sessionId,
       childKey,
@@ -559,7 +566,9 @@ async function startLive(input: SendTurnInput, life: number): Promise<Live> {
       acp,
       acpSessionId,
       cwd: input.cwd,
-      modelConfigId: extractModelConfigId(configOptions),
+      modelConfigId,
+      activeModelId: typeof currentModel === "string" ? currentModel : setup?.models?.currentModelId,
+      legacyModelIds: modelsFromSessionNew({ models: setup?.models }).map(nativeModelId),
       configOptions,
       availableModes: readAvailableModeIds(setup?.modes),
       muteUpdates: didLoad,
@@ -613,16 +622,41 @@ async function applyModelSelection(
   live: Live,
   input: SendTurnInput,
 ): Promise<void> {
-  const base = nativeModelId(input.model);
+  let target = nativeModelId(input.model);
   const settings = input.modelSettings ?? {};
-  const modelConfigId =
-    live.modelConfigId === "provider" ? "model" : live.modelConfigId;
-
-  await setConfigOption(live, modelConfigId, base);
+  const selector = live.configOptions.find(
+    (option) => option.id === live.modelConfigId && option.id !== "provider" && option.type !== "boolean",
+  );
+  if (!target || target === "default") {
+    const candidates = [live.activeModelId ?? "", ...(selector?.choices ?? []), ...live.legacyModelIds];
+    target = candidates.find(isAntigravityGeminiModel) ?? "";
+  }
+  if (!isAntigravityGeminiModel(target)) throw new Error(CHOOSE_GEMINI);
+  if (target !== live.activeModelId) {
+    // A failed request retires this transport. A notification received before
+    // the acknowledgement can report a different effective model.
+    live.activeModelId = target;
+    if (selector) {
+      if (selector.choices?.length && !selector.choices.includes(target)) {
+        throw new Error(CHOOSE_GEMINI);
+      }
+      await setConfigOption(live, live.modelConfigId, target);
+    } else if (live.legacyModelIds.includes(target)) {
+      const result = await live.acp.request<SessionSetupResult>(
+        "session/set_model", { sessionId: live.acpSessionId, modelId: target }, CONTROL_TIMEOUT_MS,
+      );
+      updateSessionModels(live, result);
+    } else {
+      throw new Error(CHOOSE_GEMINI);
+    }
+  }
 
   for (const [settingId, value] of Object.entries(settings)) {
     const configId = resolveSettingConfigId(live.configOptions, settingId);
-    if (!configId || configId === "provider") continue;
+    if (
+      !configId || configId === "provider" || configId === live.modelConfigId ||
+      live.configOptions.some((option) => option.id === configId && option.category === "model")
+    ) continue;
     await setConfigOption(live, configId, value);
   }
 }
@@ -634,8 +668,8 @@ async function applyRuntimeMode(
   planning = false,
 ): Promise<void> {
   // Fail closed: a rejected downgrade must not leave a prior yolo mode active.
-  await live.acp
-    .request(
+  const result = await live.acp
+    .request<SessionSetupResult>(
       "session/set_mode",
       {
         sessionId: live.acpSessionId,
@@ -650,6 +684,7 @@ async function applyRuntimeMode(
       },
       CONTROL_TIMEOUT_MS,
     );
+  updateSessionModels(live, result);
 }
 
 async function setConfigOption(
@@ -679,7 +714,7 @@ async function setConfigOption(
   const already = isBool
     ? current.currentValue === boolValue
     : String(current.currentValue ?? "") === String(value);
-  if (already) return;
+  if (already && configId !== live.modelConfigId) return;
 
   const params: Record<string, unknown> = {
     sessionId: live.acpSessionId,
@@ -692,16 +727,27 @@ async function setConfigOption(
     params,
     CONTROL_TIMEOUT_MS,
   );
-  if (Array.isArray(result?.configOptions)) {
-    live.configOptions = readConfigOptions(result.configOptions);
-    live.modelConfigId = extractModelConfigId(live.configOptions);
+  updateSessionModels(live, result);
+}
+
+function updateSessionModels(live: Live, result?: SessionSetupResult) {
+  if (typeof result?.models?.currentModelId === "string") {
+    live.activeModelId = result.models.currentModelId;
   }
+  if (!Array.isArray(result?.configOptions)) return;
+  live.configOptions = readConfigOptions(result.configOptions);
+  live.modelConfigId = extractModelConfigId(live.configOptions);
+  const current = live.configOptions.find((option) => option.id === live.modelConfigId)?.currentValue;
+  if (typeof current === "string") live.activeModelId = current;
 }
 
 async function prompt(live: Live, input: SendTurnInput): Promise<void> {
   try {
     const blocks = antigravityPromptBlocks(input.text, input.attachments);
     if (blocks.length === 0) return;
+    if (!live.activeModelId || !isAntigravityGeminiModel(live.activeModelId)) {
+      throw new Error(CHOOSE_GEMINI);
+    }
     live.promptInFlight = true;
     noteActivity(live);
     const result = await live.acp.request(
@@ -749,11 +795,13 @@ function handleNotification(live: Live, method: string, params: unknown) {
   // Config state stays fresh even while the transcript is muted — a stale
   // currentValue would resend set_config_option for a value already applied.
   if (
-    update?.sessionUpdate === "config_option_update" &&
+    (update?.sessionUpdate === "config_option_update" || update?.sessionUpdate === "config_options_update") &&
     Array.isArray(update.configOptions)
   ) {
-    live.configOptions = readConfigOptions(update.configOptions);
-    live.modelConfigId = extractModelConfigId(live.configOptions);
+    updateSessionModels(live, { configOptions: update.configOptions });
+  }
+  if (update?.sessionUpdate === "current_model_update" && typeof update.currentModelId === "string") {
+    live.activeModelId = update.currentModelId;
   }
   if (live.muteUpdates) return;
   for (const event of live.subagents.route(params, eventsFromAcpUpdate(params))) {

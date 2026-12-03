@@ -278,12 +278,22 @@ export function getModelSnapshot(): number {
   return catalogVersion;
 }
 
+const ANTIGRAVITY_GEMINI_ID = /^(?:antigravity:)?gemini(?:-|$)/;
+
+/** Google's ACP model availability rules limit unlisted clients to Gemini. */
+export function isAntigravityGeminiModel(model: string | AgentModel): boolean {
+  if (typeof model === "string") return ANTIGRAVITY_GEMINI_ID.test(model);
+  return ANTIGRAVITY_GEMINI_ID.test(model.id) &&
+    ANTIGRAVITY_GEMINI_ID.test(model.nativeId ?? model.id);
+}
+
 export function setHarnessModels(harness: HarnessId, models: AgentModel[]) {
-  if (models.length === 0) return;
+  if (harness === "antigravity") models = models.filter(isAntigravityGeminiModel);
+  else if (models.length === 0) return;
   overlays = { ...overlays, [harness]: models };
   overlayDefaults = {
     ...overlayDefaults,
-    [harness]: pickDefaultId(harness, models),
+    [harness]: models.length ? pickDefaultId(harness, models) : "",
   };
   emit();
 }
@@ -435,6 +445,7 @@ export function resolveModel(harness: HarnessId, id?: string): AgentModel {
     const requested = id?.trim() ?? "";
     const modelId =
       requested &&
+      (harness !== "antigravity" || isAntigravityGeminiModel(requested)) &&
       (!requested.includes(":") || requested.startsWith(`${harness}:`))
         ? requested
         : "";

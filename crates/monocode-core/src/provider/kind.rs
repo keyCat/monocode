@@ -63,6 +63,12 @@ impl Kind {
     pub fn from_id(id: &str) -> Self {
         Self::parse(id).unwrap_or(Self::Codex)
     }
+    /// Google's ACP model availability rules limit unlisted clients to Gemini.
+    /// Remote catalogs use provider-prefixed IDs; local catalogs use native IDs.
+    pub fn allows_model(self, id: &str) -> bool {
+        let native = id.strip_prefix("antigravity:").unwrap_or(id);
+        self != Self::Antigravity || native == "gemini" || native.starts_with("gemini-")
+    }
     /// Return the provider's primary executable name for the current platform.
     pub fn binary_name(self) -> &'static str {
         match self {

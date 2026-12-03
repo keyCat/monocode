@@ -175,6 +175,50 @@ mod model_label_tests {
     }
 
     #[gpui::test]
+    fn antigravity_picker_omits_ineligible_favorites_recents_and_current_model(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            let choice = |provider: &str, id: &str| crate::settings::ModelChoice {
+                provider: provider.into(),
+                model: Some(id.into()),
+            };
+            cx.set_global(crate::settings::Preferences {
+                model_picker_tab: Some("favorites".into()),
+                favorite_models: vec![
+                    choice("antigravity", "claude-opus-5-5"),
+                    choice("claude", "opus"),
+                ],
+                recent_models: vec![
+                    choice("antigravity", "gemini-pro"),
+                    choice("antigravity", "antigravity:claude-sonnet-5-5"),
+                ],
+                ..Default::default()
+            });
+            let list = cx.new(|cx| {
+                ModelList::new_for(
+                    Kind::Antigravity,
+                    Some("claude-opus-5-5".into()),
+                    "/work",
+                    Default::default(),
+                    cx,
+                )
+            });
+            let favorites = list.read(cx).entries(cx);
+            assert_eq!(favorites.len(), 1);
+            assert_eq!(favorites[0].kind, Kind::Claude);
+            list.update(cx, |list, _| {
+                list.tab = ModelTab::Harness(Kind::Antigravity)
+            });
+            let rows = list.read(cx).entries(cx);
+            assert_eq!(
+                rows.iter().map(|row| row.id.as_deref()).collect::<Vec<_>>(),
+                [None, Some("gemini-pro")]
+            );
+        });
+    }
+
+    #[gpui::test]
     fn remembered_favorites_and_recents_keep_provider_identity_and_busy_rules(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -736,6 +780,13 @@ impl ModelList {
                 .flat_map(|prefs| &prefs.favorite_models)
                 .filter_map(|choice| {
                     let kind = Kind::parse(&choice.provider)?;
+                    if choice
+                        .model
+                        .as_deref()
+                        .is_some_and(|id| !kind.allows_model(id))
+                    {
+                        return None;
+                    }
                     if kind != self.provider && self.hidden.iter().any(|id| id == kind.id()) {
                         return None;
                     }
@@ -821,6 +872,7 @@ impl ModelList {
         let query = self.query(cx);
         entries
             .into_iter()
+            .filter(|entry| entry.id.as_deref().is_none_or(|id| kind.allows_model(id)))
             .filter(|e| {
                 query.is_empty()
                     || format!("{} {}", e.name, kind.label())

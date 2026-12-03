@@ -22,6 +22,7 @@ import {
   coerceModelPickerTab,
   getModelSnapshot,
   getPickerVisibilitySnapshot,
+  isAntigravityGeminiModel,
   isEffortSettingId,
   loadFavoriteModels,
   loadRecentModelChoices,
@@ -250,7 +251,12 @@ function recentMenuModels(
     const item = source.find(choice.model);
     return item?.harness === choice.harness ? [item] : [];
   });
-  if (!models.some((item) => item.id === current.id)) models.push(current);
+  if (
+    (current.harness !== "antigravity" || isAntigravityGeminiModel(current)) &&
+    !models.some((item) => item.id === current.id)
+  ) {
+    models.push(current);
+  }
   return models.slice(0, 6);
 }
 
