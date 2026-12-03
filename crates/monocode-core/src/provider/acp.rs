@@ -1882,12 +1882,11 @@ mod tests {
         let mut out = Vec::new();
         let update = |value: Value| json!({"method":"session/update","params":{"sessionId":"s","update":value}});
         let mut tool = json!({"sessionUpdate":"tool_call","toolCallId":"ask","name":"ask_question","status":"in_progress"});
-        assert!(
-            !p.frame(update(tool.clone()), &mut out)
-                .unwrap()
-                .iter()
-                .any(|e| matches!(e, Event::Question(_)))
-        );
+        assert!(!p
+            .frame(update(tool.clone()), &mut out)
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, Event::Question(_))));
         tool["sessionUpdate"] = json!("tool_call_update");
         tool["rawInput"] = json!({"questions":[{"question":"Choose","options":["A","B"]}]});
         let events = p.frame(update(tool.clone()), &mut out).unwrap();
@@ -1898,12 +1897,11 @@ mod tests {
                 .count(),
             1
         );
-        assert!(
-            !p.frame(update(tool), &mut out)
-                .unwrap()
-                .iter()
-                .any(|e| matches!(e, Event::Question(_)))
-        );
+        assert!(!p
+            .frame(update(tool), &mut out)
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, Event::Question(_))));
         p.frame(json!({"id":7,"result":{"stopReason":"end_turn"}}), &mut out)
             .unwrap();
         p.acp.drain_deadline = Some(Instant::now());
@@ -1944,11 +1942,9 @@ mod tests {
                 &mut out,
             )
             .unwrap();
-        assert!(
-            events
-                .iter()
-                .any(|event| matches!(event, Event::Question(_)))
-        );
+        assert!(events
+            .iter()
+            .any(|event| matches!(event, Event::Question(_))));
     }
 
     #[test]
@@ -1974,12 +1970,10 @@ mod tests {
         .unwrap();
         let answer = last(&mut out);
         assert_eq!(answer["method"], "session/prompt");
-        assert!(
-            answer["params"]["prompt"][0]["text"]
-                .as_str()
-                .unwrap()
-                .contains("user skipped")
-        );
+        assert!(answer["params"]["prompt"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("user skipped"));
         assert!(!p.done);
     }
 
@@ -2012,11 +2006,10 @@ mod tests {
         let mut p = protocol(Kind::Antigravity);
         p.acp.stage = Stage::Drain;
         p.acp.drain_deadline = Some(Instant::now());
-        assert!(
-            p.acp_tick(&mut Vec::new())
-                .unwrap_err()
-                .contains("did not settle")
-        );
+        assert!(p
+            .acp_tick(&mut Vec::new())
+            .unwrap_err()
+            .contains("did not settle"));
         assert!(!p.done);
         p.acp_cancel(&mut Vec::new()).unwrap();
         assert!(p.done);
@@ -2487,21 +2480,15 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(choices.len(), 3);
-        assert!(
-            choices
-                .iter()
-                .any(|p| p["configId"] == "context" && p["value"] == "1m")
-        );
-        assert!(
-            choices
-                .iter()
-                .any(|p| p["configId"] == "effort" && p["value"] == "high")
-        );
-        assert!(
-            choices
-                .iter()
-                .any(|p| p["configId"] == "fast" && p["type"].is_null() && p["value"] == "false")
-        );
+        assert!(choices
+            .iter()
+            .any(|p| p["configId"] == "context" && p["value"] == "1m"));
+        assert!(choices
+            .iter()
+            .any(|p| p["configId"] == "effort" && p["value"] == "high"));
+        assert!(choices
+            .iter()
+            .any(|p| p["configId"] == "fast" && p["type"].is_null() && p["value"] == "false"));
     }
     #[test]
     fn cursor_planning_denies_execution_without_requiring_a_session_mode() {
@@ -2523,12 +2510,11 @@ mod tests {
             p.acp_options(&json!({})).unwrap();
             p.acp_options(&json!({"modes":{"availableModes":[{"id":"agent"},{"id":"plan"}]}}))
                 .unwrap();
-            assert!(
-                p.acp
-                    .options
-                    .iter()
-                    .all(|(method, _)| *method != "session/set_mode")
-            );
+            assert!(p
+                .acp
+                .options
+                .iter()
+                .all(|(method, _)| *method != "session/set_mode"));
             p.acp.stage = Stage::Prompt;
             let mut out = Vec::new();
             let events = p.frame(json!({"id":"permission","method":"session/request_permission","params":{"toolCall":{"kind":"execute"},"options":[{"kind":"allow_once","optionId":"yes"},{"kind":"reject_once","optionId":"no"}]}}), &mut out).unwrap();
