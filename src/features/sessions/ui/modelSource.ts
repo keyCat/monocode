@@ -1,6 +1,8 @@
 import { createContext, useContext } from "react";
 import {
   findModel,
+  getUnavailableAntigravityModels,
+  type UnavailableModel,
   modelsFor,
   resolveModel,
   type AgentModel,
@@ -18,6 +20,7 @@ import { refreshHarnessCatalogs } from "../../../integrations/harness/core/regis
 export type ModelSource = {
   /** Present only for non-local sources; local sources use global stores. */
   id?: string;
+  getUnavailableAntigravityModels(): readonly UnavailableModel[];
   modelsFor(harness: HarnessId): AgentModel[];
   resolve(harness: HarnessId, id?: string): AgentModel;
   find(id: string): AgentModel | undefined;
@@ -29,6 +32,7 @@ export type ModelSource = {
 
 export const LOCAL_MODEL_SOURCE: ModelSource = {
   modelsFor,
+  getUnavailableAntigravityModels,
   resolve: resolveModel,
   find: findModel,
   available: isHarnessAvailable,

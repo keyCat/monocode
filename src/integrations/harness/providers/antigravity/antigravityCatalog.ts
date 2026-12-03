@@ -10,7 +10,7 @@ import {
 } from "../../core/child";
 import {
   antigravitySpawnCwd,
-  modelsFromSessionNew,
+  getAdvertisedAntigravityModels,
 } from "./antigravityProtocol";
 
 const PROBE_ID = "monocode-antigravity-probe";
@@ -19,7 +19,7 @@ let inflight: Promise<void> | null = null;
 
 export function refreshAntigravityCatalog(): Promise<void> {
   if (inflight) return inflight;
-  inflight = discoverAntigravityModels()
+  inflight = fetchAdvertisedAntigravityModels()
     .then((models) => {
       setHarnessModels("antigravity", models);
     })
@@ -33,7 +33,7 @@ export function refreshAntigravityCatalog(): Promise<void> {
   return inflight;
 }
 
-export async function discoverAntigravityModels(workingDirectory?: string) {
+export async function fetchAdvertisedAntigravityModels(workingDirectory?: string) {
   const { path, args } = await resolveAntigravityBinary();
   const cwd = workingDirectory ?? (await homeDir());
   const probeId = `${PROBE_ID}-${crypto.randomUUID()}`;
@@ -84,7 +84,7 @@ export async function discoverAntigravityModels(workingDirectory?: string) {
       { cwd, mcpServers: [] },
       REQUEST_TIMEOUT_MS,
     );
-    return modelsFromSessionNew(created);
+    return getAdvertisedAntigravityModels(created);
   } finally {
     acp.close();
     unwatchChild(probeId);

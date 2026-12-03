@@ -1,3 +1,4 @@
+import { filterUnavailableModels, UnavailableModelOptions } from "./UnavailableModelOptions";
 import {
   Check,
   ChevronDown,
@@ -32,6 +33,7 @@ import {
   subscribePickerVisibility,
   type AgentModel,
   type ModelPickerTab,
+  type UnavailableModel,
   type ModelSetting,
 } from "../model/models";
 import {
@@ -456,6 +458,9 @@ export function ModelPicker({
     return inProviderOrder(visibleTab, matches);
   }, [source, catalogVersion, favorites, providerKey, query, visibleTab]);
 
+  const unavailableModels = filterUnavailableModels(visibleTab, source.getUnavailableAntigravityModels(), query);
+  const modelCount = visibleModels.length + unavailableModels.length;
+
   const dismiss = (restore: boolean) => {
     setOpen(false);
     setRecentMenu(null);
@@ -675,7 +680,7 @@ export function ModelPicker({
       event.preventDefault();
       if (submenu?.kind === "models") {
         setActiveModel((index) =>
-          Math.min(visibleModels.length - 1, index + 1),
+          Math.min(modelCount - 1, index + 1),
         );
       } else if (submenu?.kind === "setting") {
         setActiveSetting((index) =>
@@ -811,6 +816,7 @@ export function ModelPicker({
           harnesses={pickerHarnesses}
           tab={visibleTab}
           models={visibleModels}
+          unavailableModels={unavailableModels}
           currentId={current.id}
           active={activeModel}
           query={query}
@@ -1007,6 +1013,7 @@ export function ModelPicker({
               harnesses={pickerHarnesses}
               tab={visibleTab}
               models={visibleModels}
+              unavailableModels={unavailableModels}
               currentId={current.id}
               active={activeModel}
               query={query}
@@ -1483,6 +1490,7 @@ function ModelFlyout({
   harnesses,
   tab,
   models,
+  unavailableModels,
   currentId,
   active,
   query,
@@ -1501,6 +1509,7 @@ function ModelFlyout({
   harnesses: HarnessId[];
   tab: ModelPickerTab;
   models: AgentModel[];
+  unavailableModels: UnavailableModel[];
   currentId: string;
   active: number;
   query: string;
@@ -1512,6 +1521,8 @@ function ModelFlyout({
   onPick: (model: AgentModel) => void;
   onToggleFavorite: (id: string) => void;
 }) {
+  const listId = useId();
+  const count = models.length + unavailableModels.length;
   const source = useModelSource();
   const lockOverscroll = useLockOverscroll<HTMLDivElement>();
   const activeRef = useRef<HTMLButtonElement>(null);
@@ -1537,7 +1548,7 @@ function ModelFlyout({
     if (event.key === "ArrowDown") {
       event.preventDefault();
       event.stopPropagation();
-      onActive(Math.min(models.length - 1, active + 1));
+      onActive(Math.min(count - 1, active + 1));
       return;
     }
     if (event.key === "ArrowUp") {
@@ -1582,9 +1593,9 @@ function ModelFlyout({
         if (event.key === "ArrowDown" || event.key === "ArrowUp") {
           event.preventDefault();
           const direction = event.key === "ArrowDown" ? 1 : -1;
-          onActive(
-            Math.min(models.length - 1, Math.max(0, active + direction)),
-          );
+          const next = Math.min(count - 1, Math.max(0, active + direction));
+          onActive(next);
+          document.getElementById(`${listId}-${next}`)?.focus({ preventScroll: true });
           return;
         }
         if (event.key !== "Enter") return;
@@ -1643,6 +1654,11 @@ function ModelFlyout({
             type="text"
             value={query}
             placeholder="Search models"
+            role="combobox"
+            aria-expanded="true"
+            aria-autocomplete="list"
+            aria-controls={listId}
+            aria-activedescendant={count ? `${listId}-${active}` : undefined}
             aria-label="Search models"
             className="min-w-0 flex-1 bg-transparent text-[13px] text-content outline-none placeholder:text-content/40"
             onChange={(event) => onQuery(event.target.value)}
@@ -1652,11 +1668,12 @@ function ModelFlyout({
 
         <div
           ref={lockOverscroll}
+          id={listId}
           role="listbox"
           aria-label="Models"
           className="min-h-0 flex-1 overflow-y-auto overscroll-none p-1"
         >
-          {models.length === 0 ? (
+          {count === 0 ? (
             <div className="px-2 py-3 text-[12px] text-content/50">
               {tab === "favorites" && !query.trim()
                 ? "No favorite models"
@@ -1697,9 +1714,11 @@ function ModelFlyout({
                             ? "bg-selection text-content"
                             : "text-content hover:bg-content/5"
                       }`}
+                      onFocusCapture={() => onActive(index)}
                       onMouseEnter={() => onActive(index)}
                     >
                       <button
+                        id={`${listId}-${index}`}
                         ref={highlighted ? activeRef : undefined}
                         type="button"
                         role="option"
@@ -1770,6 +1789,7 @@ function ModelFlyout({
               </div>
             ))
           )}
+          <UnavailableModelOptions models={unavailableModels} offset={models.length} active={active} onActive={onActive} listId={listId} />
         </div>
       </div>
     </Popover>

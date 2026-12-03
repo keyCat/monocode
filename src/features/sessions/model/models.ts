@@ -287,9 +287,33 @@ export function isAntigravityGeminiModel(model: string | AgentModel): boolean {
     ANTIGRAVITY_GEMINI_ID.test(model.nativeId ?? model.id);
 }
 
-export function setHarnessModels(harness: HarnessId, models: AgentModel[]) {
-  if (harness === "antigravity") models = models.filter(isAntigravityGeminiModel);
-  else if (models.length === 0) return;
+export type UnavailableModel = Pick<AgentModel, "id" | "name">;
+
+let unavailableAntigravityModels: UnavailableModel[] = [];
+
+export function getUnavailableAntigravityModels(): readonly UnavailableModel[] {
+  return unavailableAntigravityModels;
+}
+
+/** Older hosts sent one mixed catalog. New hosts send display-only rows separately. */
+export function splitAntigravityModels(models: AgentModel[], reportedUnavailable?: unknown) {
+  const selectable = models.filter(isAntigravityGeminiModel);
+  const seen = new Set(selectable.map((model) => model.id));
+  const unavailable: UnavailableModel[] = [];
+  for (const row of [...models, ...(Array.isArray(reportedUnavailable) ? reportedUnavailable : [])]) {
+    if (!row || typeof row.id !== "string" || typeof row.name !== "string" || seen.has(row.id)) continue;
+    seen.add(row.id);
+    unavailable.push({ id: row.id, name: row.name });
+  }
+  return { selectable, unavailable };
+}
+
+export function setHarnessModels(harness: HarnessId, models: AgentModel[], reportedUnavailable?: unknown) {
+  if (harness === "antigravity") {
+    const catalog = splitAntigravityModels(models, reportedUnavailable);
+    models = catalog.selectable;
+    unavailableAntigravityModels = catalog.unavailable;
+  } else if (models.length === 0) return;
   overlays = { ...overlays, [harness]: models };
   overlayDefaults = {
     ...overlayDefaults,
@@ -305,6 +329,7 @@ export function hasLiveCatalog(harness: HarnessId): boolean {
 
 /** Test seam. */
 export function resetHarnessModelOverlays() {
+  unavailableAntigravityModels = [];
   overlays = {};
   overlayDefaults = {};
   emit();

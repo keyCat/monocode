@@ -269,11 +269,15 @@ export function eventsFromAcpUpdate(params: unknown): HarnessEvent[] {
 
 /** Discover models and reasoning controls from standard ACP session config. */
 export function modelsFromSessionNew(raw: unknown): AgentModel[] {
+  return getAdvertisedAntigravityModels(raw).filter(isAntigravityGeminiModel);
+}
+
+export function getAdvertisedAntigravityModels(raw: unknown): AgentModel[] {
   const rec = asRecord(raw);
   const options = Array.isArray(rec?.configOptions) ? rec.configOptions : [];
   const modelId = extractModelConfigId(readConfigOptions(options));
   const modelOption = options.map(asRecord).find((item) => item?.id === modelId);
-  const choices = configChoices(modelOption?.options);
+  const choices = configChoices(modelOption?.options, true);
   const settings: ModelSetting[] = [];
   for (const item of options) {
     const option = asRecord(item);
@@ -295,10 +299,11 @@ export function modelsFromSessionNew(raw: unknown): AgentModel[] {
     ? legacy.availableModels : [];
   const models = choices.length > 0 ? choices : available.flatMap((item) => {
     const model = asRecord(item);
+    if (model?.hidden === true) return [];
     const value = stringField(model ?? {}, "modelId");
     return value ? [{ value, label: String(model?.name ?? value) }] : [];
   });
-  return [...new Map(models.filter(({ value }) => isAntigravityGeminiModel(value)).map(({ value, label }) => [value, {
+  return [...new Map(models.map(({ value, label }) => [value, {
     id: `antigravity:${value}`,
     harness: "antigravity" as const,
     name: label,
@@ -307,11 +312,12 @@ export function modelsFromSessionNew(raw: unknown): AgentModel[] {
   }])).values()];
 }
 
-function configChoices(raw: unknown): ModelSettingChoice[] {
+function configChoices(raw: unknown, omitHidden = false): ModelSettingChoice[] {
   if (!Array.isArray(raw)) return [];
   return raw.flatMap((item) => {
     const rec = asRecord(item);
-    if (Array.isArray(rec?.options)) return configChoices(rec.options);
+    if (omitHidden && rec?.hidden === true) return [];
+    if (Array.isArray(rec?.options)) return configChoices(rec.options, omitHidden);
     const value = stringField(rec ?? {}, "value");
     return value ? [{ value, label: String(rec?.name ?? rec?.label ?? value) }] : [];
   });

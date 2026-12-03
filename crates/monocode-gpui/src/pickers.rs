@@ -384,6 +384,46 @@ mod model_label_tests {
     }
 
     #[gpui::test]
+    fn unavailable_antigravity_rows_explain_without_selecting(cx: &mut gpui::TestAppContext) {
+        let (window, picks, _events) =
+            rendered_picker(cx, Kind::Antigravity, "/work", &["gemini-pro"]);
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        for quick in [false, true] {
+            window
+                .update(visual, |list, window, cx| {
+                    list.quick = quick;
+                    list.tab = ModelTab::Harness(Kind::Antigravity);
+                    list.highlighted = 0;
+                    list.unavailable_antigravity =
+                        vec![("claude-opus".into(), "Claude Opus".into())];
+                    window.focus(&list.search_focus(cx), cx);
+                    cx.notify();
+                })
+                .unwrap();
+            visual.refresh().unwrap();
+            let row = visual.debug_bounds("unavailable-model-2").unwrap();
+            visual.simulate_click(row.center(), Default::default());
+            window
+                .update(visual, |list, window, cx| {
+                    list.highlighted = 1;
+                    window.focus(&list.search_focus(cx), cx);
+                })
+                .unwrap();
+            visual.dispatch_action(input::Down);
+            visual.refresh().unwrap();
+            assert!(visual.debug_bounds("keyboard-model-tooltip").is_some());
+            visual.dispatch_action(input::Submit);
+            assert!(picks.borrow().is_empty());
+        }
+        visual.dispatch_action(input::Up);
+        visual.dispatch_action(input::Submit);
+        assert_eq!(
+            *picks.borrow(),
+            vec![("antigravity", Some("gemini-pro".into()))]
+        );
+    }
+
+    #[gpui::test]
     fn picking_the_option_still_picks_and_leaves_favorites_alone(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| cx.set_global(crate::settings::Preferences::default()));
         let (window, picks, _events) =
@@ -486,6 +526,32 @@ enum ModelTab {
     Harness(Kind),
 }
 
+const ANTIGRAVITY_REASON: &str = "Google offers this model through Antigravity only in selected editors. MonoCode supports Gemini through Antigravity.";
+
+struct AntigravityTooltip;
+impl Render for AntigravityTooltip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        policy_tooltip()
+    }
+}
+fn policy_tooltip() -> impl IntoElement {
+    div()
+        .id("antigravity-availability-tooltip")
+        .debug_selector(|| "keyboard-model-tooltip".into())
+        .role(Role::Tooltip)
+        .max_w(px(280.))
+        .flex_shrink_0()
+        .px_2()
+        .py_1()
+        .rounded_md()
+        .bg(pane_fill())
+        .border_1()
+        .border_color(content(0.15))
+        .text_size(px(12.))
+        .text_color(content(0.9))
+        .child(ANTIGRAVITY_REASON)
+}
+
 struct ModelEntry {
     kind: Kind,
     id: Option<String>,
@@ -506,6 +572,9 @@ pub(crate) struct ModelList {
     current: Option<String>,
     profiles: std::collections::HashMap<Kind, monocode_core::accounts::Profile>,
     catalogs: Vec<(Kind, Vec<Model>)>,
+    unavailable_antigravity: Vec<(String, String)>,
+    model_scroll: gpui::ScrollHandle,
+    keyboard_highlight: bool,
     errors: Vec<(Kind, String)>,
     loading: Vec<Kind>,
     missing: Vec<Kind>,
@@ -549,6 +618,9 @@ impl ModelList {
             current,
             profiles,
             catalogs: Vec::new(),
+            unavailable_antigravity: Vec::new(),
+            model_scroll: Default::default(),
+            keyboard_highlight: false,
             errors: Vec::new(),
             loading: Vec::new(),
             missing: Vec::new(),
@@ -706,6 +778,7 @@ impl ModelList {
                                 .into_iter()
                                 .filter(|kind| !catalog.providers.contains(kind))
                                 .collect();
+                            this.unavailable_antigravity = catalog.unavailable_antigravity;
                             this.remote_providers = Some(catalog.providers);
                             this.catalogs = catalog.models.into_iter().collect();
                             this.errors = catalog.errors.into_iter().collect();
@@ -735,7 +808,7 @@ impl ModelList {
         let work = cx.background_executor().spawn({
             let profile = self.profiles.get(&kind).cloned().unwrap_or_default();
             async move {
-                let result = catalog::models_for(kind, &profile);
+                let result = catalog::picker_catalog_for(kind, &profile);
                 // Missing is a fact about the binary, not about the message it
                 // produced. Resolve on the worker so the UI never probes paths.
                 let missing = result.is_err() && provider::resolve(kind).is_none();
@@ -747,9 +820,12 @@ impl ModelList {
             let _ = this.update(cx, |this, cx| {
                 this.loading.retain(|k| *k != kind);
                 match result {
-                    Ok(models) => {
+                    Ok(catalog) => {
+                        if kind == Kind::Antigravity {
+                            this.unavailable_antigravity = catalog.unavailable;
+                        }
                         this.catalogs.retain(|(k, _)| *k != kind);
-                        this.catalogs.push((kind, models));
+                        this.catalogs.push((kind, catalog.selectable));
                     }
                     Err(error) => this.errors.push((kind, error)),
                 }
@@ -883,6 +959,12 @@ impl ModelList {
     }
     fn enabled(&self, kind: Kind) -> bool {
         (kind == self.provider || self.switch_allowed)
+            && !(kind == Kind::Antigravity
+                && !self.unavailable_antigravity.is_empty()
+                && self
+                    .catalogs
+                    .iter()
+                    .any(|(k, rows)| *k == kind && rows.is_empty()))
             && !self.missing.contains(&kind)
             && (self.remote_project.is_none()
                 || self
@@ -933,11 +1015,84 @@ impl ModelList {
         window.focus(&self.search.focus_handle(cx), cx);
         cx.notify();
     }
+    fn unavailable_names(&self, cx: &gpui::App) -> Vec<SharedString> {
+        if self.tab != ModelTab::Harness(Kind::Antigravity) {
+            return Vec::new();
+        }
+        let query = self.query(cx);
+        self.unavailable_antigravity
+            .iter()
+            .filter(|(id, name)| {
+                format!("{id} {name} Antigravity")
+                    .to_lowercase()
+                    .contains(&query)
+            })
+            .map(|(_, name)| name.clone().into())
+            .collect()
+    }
+    fn unavailable_rows(
+        &self,
+        names: Vec<SharedString>,
+        offset: usize,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        if names.is_empty() {
+            return Vec::new();
+        }
+        let mut rows = vec![
+            div()
+                .px_2()
+                .py_1()
+                .flex_shrink_0()
+                .text_size(px(11.))
+                .text_color(content(0.65))
+                .child("Unavailable in MonoCode")
+                .into_any_element(),
+        ];
+        for (i, name) in names.into_iter().enumerate() {
+            let ix = offset + i;
+            rows.push(
+                div()
+                    .id(("unavailable-model", ix))
+                    .debug_selector(move || format!("unavailable-model-{ix}"))
+                    .role(Role::ListBoxOption)
+                    .aria_label(name.clone())
+                    .aria_description(ANTIGRAVITY_REASON)
+                    .when(self.highlighted == ix, |d| d.aria_active_descendant())
+                    .aria_selected(false)
+                    .h(px(32.))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .px_2()
+                    .rounded_md()
+                    .text_size(px(13.))
+                    .text_color(content(0.5))
+                    .when(self.highlighted == ix, |d| d.bg(content(0.07)))
+                    .tooltip(|_, cx| cx.new(|_| AntigravityTooltip).into())
+                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                        if *hovered {
+                            this.highlighted = ix;
+                            this.keyboard_highlight = false;
+                            cx.notify();
+                        }
+                    }))
+                    .child(div().truncate().child(name))
+                    .into_any_element(),
+            );
+        }
+        rows
+    }
     fn step(&mut self, direction: isize, cx: &mut Context<Self>) {
-        let count = self.entries(cx).len();
+        let selectable = self.entries(cx).len();
+        let count = selectable + self.unavailable_names(cx).len();
         if count > 0 {
             self.highlighted =
                 (self.highlighted as isize + direction).clamp(0, count as isize - 1) as usize;
+            self.keyboard_highlight = true;
+            // The group heading occupies one scroll item above the unavailable rows.
+            self.model_scroll
+                .scroll_to_item(self.highlighted + usize::from(self.highlighted >= selectable));
             cx.notify();
         }
     }
@@ -1002,6 +1157,12 @@ impl Render for ModelList {
             return self.render_quick(cx);
         }
         let entries = self.entries(cx);
+        let unavailable = self.unavailable_names(cx);
+        let show_keyboard_tip = self.keyboard_highlight
+            && self.highlighted >= entries.len()
+            && self.highlighted < entries.len() + unavailable.len();
+        let no_rows = entries.is_empty() && unavailable.is_empty();
+        let unavailable_rows = self.unavailable_rows(unavailable, entries.len(), cx);
         let kind = match self.tab {
             ModelTab::Harness(kind) => Some(kind),
             _ => None,
@@ -1014,8 +1175,8 @@ impl Render for ModelList {
                 .map(|(_, error)| error.clone())
         });
         let empty = match (self.tab, self.query(cx).is_empty()) {
-            (ModelTab::Favorites, true) if entries.is_empty() => Some("No favorite models"),
-            _ if entries.is_empty() => Some("No matching models"),
+            (ModelTab::Favorites, true) if no_rows => Some("No favorite models"),
+            _ if no_rows => Some("No matching models"),
             _ => None,
         };
         let rows: Vec<AnyElement> = entries
@@ -1195,6 +1356,7 @@ impl Render for ModelList {
                         div()
                             .id("model-list")
                             .role(Role::ListBox)
+                            .track_scroll(&self.model_scroll)
                             .aria_label("Models")
                             .flex_1()
                             .min_h_0()
@@ -1213,6 +1375,7 @@ impl Render for ModelList {
                                 )
                             })
                             .children(rows)
+                            .children(unavailable_rows)
                             .when(loading, |d| {
                                 d.child(
                                     div()
@@ -1247,7 +1410,8 @@ impl Render for ModelList {
                                         ),
                                 )
                             }),
-                    ),
+                    )
+                    .when(show_keyboard_tip, |d| d.child(policy_tooltip())),
             )
             .into_any_element()
     }
@@ -1255,13 +1419,19 @@ impl Render for ModelList {
 impl ModelList {
     fn render_quick(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let entries = self.entries(cx);
+        let unavailable = self.unavailable_names(cx);
+        let show_keyboard_tip = self.keyboard_highlight
+            && self.highlighted >= entries.len()
+            && self.highlighted < entries.len() + unavailable.len();
+        let no_rows = entries.is_empty() && unavailable.is_empty();
+        let unavailable_rows = self.unavailable_rows(unavailable, entries.len(), cx);
         let kind = match self.tab {
             ModelTab::Harness(kind) => Some(kind),
             _ => None,
         };
         let loading = kind.is_some_and(|kind| self.loading.contains(&kind));
         let query = !self.query(cx).is_empty();
-        let empty = entries.is_empty().then(|| {
+        let empty = no_rows.then(|| {
             if query {
                 "No matching models"
             } else if kind.is_none() {
@@ -1451,6 +1621,7 @@ impl ModelList {
                 div()
                     .id("quick-model-list")
                     .role(Role::ListBox)
+                    .track_scroll(&self.model_scroll)
                     .aria_label("Models")
                     .h(px(240.))
                     .flex_shrink_0()
@@ -1470,8 +1641,10 @@ impl ModelList {
                                 .child(text),
                         )
                     })
-                    .children(rows),
+                    .children(rows)
+                    .children(unavailable_rows),
             )
+            .when(show_keyboard_tip, |d| d.child(policy_tooltip()))
             .into_any_element()
     }
 }

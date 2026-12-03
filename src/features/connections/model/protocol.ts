@@ -33,6 +33,7 @@ export type HostDirectory = {
   entries: { name: string; path: string }[];
 };
 export type HostModelCatalog = {
+  unavailableAntigravityModels?: Pick<AgentModel, "id" | "name">[];
   models: Partial<Record<RemoteProvider, AgentModel[]>>;
   errors: Partial<Record<RemoteProvider, string>>;
 };

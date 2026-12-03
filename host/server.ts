@@ -49,9 +49,9 @@ import { discoverOpenCodeModels } from "../src/integrations/harness/providers/op
 import { discoverPiModels, discoverOmpModels } from "../src/integrations/harness/providers/pi/piCatalog";
 import { discoverFxModels } from "../src/integrations/harness/providers/fx/fxCatalog";
 import { discoverHermesModels } from "../src/integrations/harness/providers/hermes/hermesCatalog";
-import { discoverAntigravityModels } from "../src/integrations/harness/providers/antigravity/antigravityCatalog";
+import { fetchAdvertisedAntigravityModels } from "../src/integrations/harness/providers/antigravity/antigravityCatalog";
 import { discoverDevinModels } from "../src/integrations/harness/providers/devin/devinCatalog";
-import { setHarnessModels, type AgentModel } from "../src/features/sessions/model/models";
+import { setHarnessModels, splitAntigravityModels, type AgentModel } from "../src/features/sessions/model/models";
 import {
   resolveAntigravityBinary,
   resolveClaudeBinary,
@@ -95,7 +95,7 @@ const discoverModels: Record<RemoteProvider, (cwd: string) => Promise<AgentModel
   omp: discoverOmpModels,
   fx: discoverFxModels,
   hermes: discoverHermesModels,
-  antigravity: discoverAntigravityModels,
+  antigravity: fetchAdvertisedAntigravityModels,
   devin: discoverDevinModels,
 };
 
@@ -164,7 +164,13 @@ export function createHostServer(
           providers.map(async (provider) => {
             try {
               const discovered = await discoverModels[provider](cwd);
-              result.models[provider] = discovered;
+              if (provider === "antigravity") {
+                const catalog = splitAntigravityModels(discovered);
+                result.models.antigravity = catalog.selectable;
+                result.unavailableAntigravityModels = catalog.unavailable;
+              } else {
+                result.models[provider] = discovered;
+              }
               if (discovered.length) setHarnessModels(provider, discovered);
             } catch (error) {
               result.errors[provider] =

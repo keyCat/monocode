@@ -19,6 +19,7 @@ const CATALOG_BYTES: usize = 2 * 1024 * 1024;
 /// Installed providers and their project-specific catalogs on a remote host.
 /// The host owns discovery, credentials, catalog caching, and model defaults.
 pub struct RemoteCatalog {
+    pub unavailable_antigravity: Vec<(String, String)>,
     pub providers: Vec<Kind>,
     pub models: std::collections::HashMap<Kind, Vec<Model>>,
     pub errors: std::collections::HashMap<Kind, String>,
@@ -104,23 +105,30 @@ fn remote_catalog_response(value: &Value, providers: Vec<Kind>) -> Result<Remote
     }
     let mut models = std::collections::HashMap::new();
     let mut errors = std::collections::HashMap::new();
+    let mut unavailable_antigravity = Vec::new();
     for kind in &providers {
         if let Some(error) = value["errors"][kind.id()].as_str() {
             errors.insert(*kind, error.into());
         }
         if let Some(rows) = value["models"][kind.id()].as_array() {
             let mut seen = std::collections::HashSet::new();
-            let entries = rows
+            let entries: Vec<Model> = rows
                 .iter()
                 .filter_map(|row| {
                     let id = row["id"].as_str()?;
-                    if row["hidden"] == true
-                        || !kind.allows_model(id)
+                    if row["hidden"] == true {
+                        return None;
+                    }
+                    if !kind.allows_model(id)
                         || row["nativeId"]
                             .as_str()
                             .is_some_and(|native| !kind.allows_model(native))
-                        || !seen.insert(id)
                     {
+                        unavailable_antigravity
+                            .push((id.into(), row["name"].as_str().unwrap_or(id).into()));
+                        return None;
+                    }
+                    if !seen.insert(id) {
                         return None;
                     }
                     let mut model = model(id, row["name"].as_str().unwrap_or(id));
@@ -172,7 +180,29 @@ fn remote_catalog_response(value: &Value, providers: Vec<Kind>) -> Result<Remote
             models.insert(*kind, entries);
         }
     }
+    if providers.contains(&Kind::Antigravity) {
+        unavailable_antigravity.extend(
+            value["unavailableAntigravityModels"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|row| {
+                    Some((
+                        row["id"].as_str()?.to_owned(),
+                        row["name"].as_str()?.to_owned(),
+                    ))
+                }),
+        );
+        let mut seen: std::collections::HashSet<String> = models
+            .get(&Kind::Antigravity)
+            .into_iter()
+            .flatten()
+            .map(|model| model.id.clone())
+            .collect();
+        unavailable_antigravity.retain(|(id, _)| seen.insert(id.clone()));
+    }
     Ok(RemoteCatalog {
+        unavailable_antigravity,
         providers,
         models,
         errors,
@@ -202,9 +232,15 @@ pub struct ModelControl {
     pub current: String,
     pub choices: Vec<(String, String)>,
 }
+#[derive(Clone, Default)]
+pub struct PickerCatalog {
+    pub selectable: Vec<Model>,
+    pub unavailable: Vec<(String, String)>,
+}
+
 #[derive(Default)]
 struct CatalogCache {
-    entries: Vec<(Kind, crate::accounts::Profile, Vec<Model>, Instant)>,
+    entries: Vec<(Kind, crate::accounts::Profile, PickerCatalog, Instant)>,
     generation: std::collections::HashMap<(Kind, crate::accounts::Profile), u64>,
 }
 fn cache() -> &'static Mutex<CatalogCache> {
@@ -251,7 +287,12 @@ pub fn cached_name(kind: Kind, id: &str) -> Option<String> {
         .entries
         .iter()
         .filter(|(k, ..)| *k == kind)
-        .find_map(|(_, _, rows, _)| rows.iter().find(|m| m.id == id).map(|m| m.name.clone()))
+        .find_map(|(_, _, rows, _)| {
+            rows.selectable
+                .iter()
+                .find(|m| m.id == id)
+                .map(|m| m.name.clone())
+        })
 }
 /// Account-scoped catalog for immediate display while a refresh runs.
 pub fn cached_models_for(kind: Kind, account: &crate::accounts::Profile) -> Option<Vec<Model>> {
@@ -261,12 +302,24 @@ pub fn cached_models_for(kind: Kind, account: &crate::accounts::Profile) -> Opti
         .entries
         .iter()
         .find(|(k, profile, _, _)| *k == kind && profile == account)
-        .map(|(_, _, models, _)| models.clone())
+        .map(|(_, _, models, _)| models.selectable.clone())
+        .filter(|rows| !rows.is_empty())
 }
 pub fn models(kind: Kind) -> Result<Vec<Model>, String> {
     models_for(kind, &crate::accounts::Profile::default())
 }
 pub fn models_for(kind: Kind, account: &crate::accounts::Profile) -> Result<Vec<Model>, String> {
+    let models = picker_catalog_for(kind, account)?.selectable;
+    if models.is_empty() {
+        return Err(format!("{} returned an empty model catalog", kind.label()));
+    }
+    Ok(models)
+}
+
+pub fn picker_catalog_for(
+    kind: Kind,
+    account: &crate::accounts::Profile,
+) -> Result<PickerCatalog, String> {
     let cache = cache();
     let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((_, _, rows, _)) = guard.entries.iter().find(|(k, profile, _, at)| {
@@ -297,7 +350,7 @@ pub fn models_for(kind: Kind, account: &crate::accounts::Profile) -> Result<Vec<
     } else if kind == Kind::Devin {
         provider::devin::catalog_models(&value)
     } else if kind.is_acp() {
-        acp_models(kind, &value)
+        advertised_acp_models(&value)
     } else if kind.is_pi() {
         pi_models(kind, &value)
     } else if kind == Kind::Claude {
@@ -381,6 +434,18 @@ pub fn models_for(kind: Kind, account: &crate::accounts::Profile) -> Result<Vec<
     if models.is_empty() {
         return Err(format!("{} returned an empty model catalog", kind.label()));
     }
+    let mut unavailable = Vec::new();
+    models.retain(|model| {
+        if kind.allows_model(&model.id) {
+            return true;
+        }
+        unavailable.push((model.id.clone(), model.name.clone()));
+        false
+    });
+    let catalog = PickerCatalog {
+        selectable: models,
+        unavailable,
+    };
     let mut cache = cache.lock().unwrap();
     if cache
         .generation
@@ -394,9 +459,9 @@ pub fn models_for(kind: Kind, account: &crate::accounts::Profile) -> Result<Vec<
             .retain(|(k, profile, _, _)| *k != kind || profile != account);
         cache
             .entries
-            .push((kind, account.clone(), models.clone(), Instant::now()));
+            .push((kind, account.clone(), catalog.clone(), Instant::now()));
     }
-    Ok(models)
+    Ok(catalog)
 }
 
 fn model(id: &str, name: &str) -> Model {
@@ -423,6 +488,13 @@ fn leaves<'a>(values: &'a Value, out: &mut Vec<&'a Value>) {
     }
 }
 pub(crate) fn acp_models(kind: Kind, value: &Value) -> Vec<Model> {
+    advertised_acp_models(value)
+        .into_iter()
+        .filter(|model| kind.allows_model(&model.id))
+        .collect()
+}
+
+fn advertised_acp_models(value: &Value) -> Vec<Model> {
     let configs: Vec<_> = value["configOptions"]
         .as_array()
         .into_iter()
@@ -481,7 +553,7 @@ pub(crate) fn acp_models(kind: Kind, value: &Value) -> Vec<Model> {
                 .or_else(|| row["value"].as_str())
                 .or_else(|| row["modelId"].as_str())
                 .or_else(|| row["id"].as_str())?;
-            if !kind.allows_model(id) || !seen.insert(id.to_owned()) || row["hidden"] == true {
+            if !seen.insert(id.to_owned()) || row["hidden"] == true {
                 return None;
             }
             let mut model = model(
@@ -902,7 +974,10 @@ mod tests {
         cache().lock().unwrap().entries.push((
             Kind::Claude,
             account.clone(),
-            vec![model("opus", "Opus test")],
+            PickerCatalog {
+                selectable: vec![model("opus", "Opus test")],
+                ..Default::default()
+            },
             Instant::now() - Duration::from_secs(301),
         ));
         assert_eq!(
@@ -958,13 +1033,26 @@ mod tests {
             &json!({"models":{"antigravity":[
             {"id":"antigravity:claude-opus-5-5"},{"id":"antigravity:gemini-alias","nativeId":"claude-sonnet-5-5"},
             {"id":"antigravity:gemini-pro"}
-        ]},"errors":{}}),
+        ]},"unavailableAntigravityModels":[{"id":"antigravity:claude-opus-5-5","name":"Duplicate"},{"id":"antigravity:other","name":"Other"}],"errors":{}}),
             vec![Kind::Antigravity],
         )
         .unwrap();
         let rows = &remote.models[&Kind::Antigravity];
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].id, "antigravity:gemini-pro");
+        let unavailable: Vec<_> = remote
+            .unavailable_antigravity
+            .iter()
+            .map(|(id, _)| id.as_str())
+            .collect();
+        assert_eq!(
+            unavailable,
+            [
+                "antigravity:claude-opus-5-5",
+                "antigravity:gemini-alias",
+                "antigravity:other"
+            ]
+        );
     }
 
     #[test]

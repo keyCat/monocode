@@ -109,6 +109,26 @@ it("browses one provider at a time and selects a model without closing settings"
   expect(onClose).not.toHaveBeenCalled();
 });
 
+it("keeps unavailable Antigravity models out of quick picks on click and Enter", () => {
+  const gemini: AgentModel = { id: "antigravity:gemini-pro", harness: "antigravity", name: "Gemini Pro" };
+  act(() => setHarnessModels("antigravity", [gemini], [{ id: "antigravity:claude-opus", name: "Claude Opus" }]));
+  act(() => root.render(createElement(QuickModelSelector, {
+    model: gemini, values: {}, availableHarnesses: ["antigravity"], onChange, onSettingsChange, onClose,
+  })));
+  act(() => container.querySelector<HTMLButtonElement>('[role="tab"][aria-label="Antigravity"]')!.click());
+  const blocked = container.querySelector<HTMLButtonElement>('[aria-disabled="true"]')!;
+  const search = container.querySelector<HTMLInputElement>('[role="combobox"]')!;
+  act(() => search.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })));
+  expect(search.getAttribute("aria-activedescendant")).toBe(blocked.id);
+  expect(document.querySelector('[role="tooltip"]')?.textContent).toContain("only in selected editors");
+  act(() => {
+    search.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    blocked.click();
+  });
+  expect(onChange).not.toHaveBeenCalled();
+  expect(onClose).not.toHaveBeenCalled();
+});
+
 it("updates effort inline and closes with Escape", () => {
   const slider = container.querySelector<HTMLInputElement>(
     'input[type="range"]',

@@ -16,6 +16,8 @@ import {
   defaultSessionChoice,
   hasLiveCatalog,
   modelsFor,
+  getUnavailableAntigravityModels,
+  type UnavailableModel,
   resolveModel,
   setHarnessModels,
   type AgentModel,
@@ -45,6 +47,7 @@ const LAST_PROJECT_KEY = "monocode.quickComposerProject";
 
 /** Live model lists keyed by harness, as a workspace window knows them. */
 export type QuickCatalog = {
+  unavailableAntigravityModels?: readonly UnavailableModel[];
   models: Partial<Record<HarnessId, AgentModel[]>>;
   availableHarnesses: HarnessId[];
 };
@@ -171,6 +174,7 @@ export function liveQuickCatalog(): QuickCatalog {
   }
   return {
     models: catalog,
+    unavailableAntigravityModels: getUnavailableAntigravityModels(),
     availableHarnesses: HARNESSES.filter(isHarnessAvailable),
   };
 }
@@ -194,7 +198,7 @@ export function applyQuickCatalog(value: unknown): HarnessId[] | null {
         typeof (model as AgentModel).name === "string" &&
         (model as AgentModel).harness === harness,
     );
-    setHarnessModels(harness, valid);
+    setHarnessModels(harness, valid, raw.unavailableAntigravityModels);
   }
   return raw.availableHarnesses.filter(isHarnessId);
 }

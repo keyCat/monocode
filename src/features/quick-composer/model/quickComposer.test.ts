@@ -1,12 +1,35 @@
 import { describe, expect, it } from "vitest";
 import { RUNTIME_MODES } from "../../sessions/model/session";
-import type { AgentModel } from "../../sessions/model/models";
 import {
+  type AgentModel, findModel, getUnavailableAntigravityModels,
+  modelsFor, resetHarnessModelOverlays, setHarnessModels,
+} from "../../sessions/model/models";
+import {
+  applyQuickCatalog,
+  liveQuickCatalog,
   filterQuickModels,
   filterQuickProjects,
   orderQuickProjects,
   parseQuickLaunch,
 } from "./quickComposer";
+
+it("transfers unavailable names to the quick picker without making them launchable", () => {
+  const blocked: AgentModel = { id: "antigravity:claude-opus", name: "Claude Opus", harness: "antigravity" };
+  try {
+    setHarnessModels("antigravity", [blocked]);
+    const snapshot = liveQuickCatalog();
+    expect(snapshot.models.antigravity).toEqual([]);
+    resetHarnessModelOverlays();
+    applyQuickCatalog(snapshot);
+    expect(getUnavailableAntigravityModels()).toEqual([{ id: blocked.id, name: blocked.name }]);
+    expect(modelsFor("antigravity")).toEqual([]);
+    expect(findModel(blocked.id)).toBeUndefined();
+    setHarnessModels("antigravity", []);
+    expect(getUnavailableAntigravityModels()).toEqual([]);
+  } finally {
+    resetHarnessModelOverlays();
+  }
+});
 
 describe("parseQuickLaunch", () => {
   it("accepts a complete launch", () => {

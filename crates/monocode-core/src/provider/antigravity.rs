@@ -159,6 +159,13 @@ mod tests {
             launch_args(&binary),
             models.len()
         );
+        let picker =
+            crate::catalog::picker_catalog_for(Kind::Antigravity, &Default::default()).unwrap();
+        assert_eq!(picker.selectable.len(), models.len());
+        for (id, name) in picker.unavailable {
+            assert!(!models.iter().any(|model| model.id == id));
+            eprintln!("Unavailable in MonoCode: {name} ({id})");
+        }
         for model in models {
             eprintln!("{}: {:?}", model.id, model.efforts);
         }

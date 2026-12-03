@@ -12,7 +12,7 @@ import type {
 } from "../../sessions/model/session";
 import { uploadRemoteAttachments } from "../model/remoteAttachments";
 import { temporaryWorktreeBranchName } from "../../source-control/model/worktrees";
-import { isAntigravityGeminiModel, type AgentModel } from "../../sessions/model/models";
+import { isAntigravityGeminiModel, splitAntigravityModels, type AgentModel } from "../../sessions/model/models";
 import {
   ModelSourceContext,
   type ModelSource,
@@ -442,10 +442,12 @@ function ConnectedRemoteSession({
     })
       .then((value) => {
         if (disposed) return;
-        const models = value.models.antigravity;
-        const catalog = models
-          ? { ...value, models: { ...value.models, antigravity: models.filter(isAntigravityGeminiModel) } }
-          : value;
+        const { selectable, unavailable } = splitAntigravityModels(value.models.antigravity ?? [], value.unavailableAntigravityModels);
+        const catalog = {
+          ...value,
+          models: value.models.antigravity ? { ...value.models, antigravity: selectable } : value.models,
+          unavailableAntigravityModels: unavailable,
+        };
         cachedCatalogs.set(catalogKey(machine.id, project.projectId), catalog);
         setCatalog(catalog);
         setCatalogError("");
@@ -923,6 +925,7 @@ function ConnectedRemoteSession({
     return {
       id: `remote:${machine.environmentId}`,
       modelsFor: models,
+      getUnavailableAntigravityModels: () => catalog?.unavailableAntigravityModels ?? [],
       resolve: (harness, id = "") => {
         const provider = harness as RemoteProvider;
         // Keep the saved model's effort visible even when the host catalog is

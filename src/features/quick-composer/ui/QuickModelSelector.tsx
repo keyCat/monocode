@@ -1,4 +1,5 @@
 import "./QuickModelSelector.css";
+import { filterUnavailableModels, UnavailableModelOptions } from "../../sessions/ui/UnavailableModelOptions";
 import {
   useEffect,
   useId,
@@ -12,6 +13,7 @@ import { Check, RotateCcw, Search, Star, Zap } from "../../../shared/ui/icons";
 import {
   findModel,
   getModelSnapshot,
+  getUnavailableAntigravityModels,
   getPickerVisibilitySnapshot,
   loadFavoriteModels,
   modelEffortSetting,
@@ -84,6 +86,8 @@ export function QuickModelSelector({
           )
       : modelsFor(visibleTab);
   const models = filterQuickModels(pool, query);
+  const unavailable = filterUnavailableModels(visibleTab, getUnavailableAntigravityModels(), query);
+  const count = models.length + unavailable.length;
   const effort =
     modelEffortSetting(model) ??
     model.settings?.find(
@@ -171,6 +175,13 @@ export function QuickModelSelector({
           event.preventDefault();
           event.stopPropagation();
           onClose();
+        } else if (
+          (event.key === "ArrowDown" || event.key === "ArrowUp") && count &&
+          event.target instanceof Element && event.target.closest('[role="option"]')
+        ) {
+          event.preventDefault();
+          const next = (active + (event.key === "ArrowDown" ? 1 : -1) + count) % count;
+          document.getElementById(`${listId}-${next}`)?.focus({ preventScroll: true });
         }
       }}
     >
@@ -236,7 +247,7 @@ export function QuickModelSelector({
             aria-expanded="true"
             aria-autocomplete="list"
             aria-activedescendant={
-              models[active] ? `${listId}-${active}` : undefined
+              active < count ? `${listId}-${active}` : undefined
             }
             placeholder="Search models…"
             autoComplete="off"
@@ -246,13 +257,13 @@ export function QuickModelSelector({
               if (event.nativeEvent.isComposing) return;
               if (event.key === "ArrowDown" || event.key === "ArrowUp") {
                 event.preventDefault();
-                if (models.length)
+                if (count)
                   setActive(
                     (index) =>
                       (index +
                         (event.key === "ArrowDown" ? 1 : -1) +
-                        models.length) %
-                      models.length,
+                        count) %
+                      count,
                   );
               } else if (event.key === "Enter") {
                 event.preventDefault();
@@ -275,6 +286,7 @@ export function QuickModelSelector({
                 key={`${item.harness}:${item.id}`}
                 data-index={index}
                 className={`flex h-8 items-center rounded-lg ${index === active ? "bg-selection-emphasis" : "hover:bg-selection-hover"}`}
+                onFocusCapture={() => setActive(index)}
                 onMouseEnter={() => setActive(index)}
               >
                 <button
@@ -327,7 +339,7 @@ export function QuickModelSelector({
                 </button>
               </div>
             ))
-          ) : (
+          ) : count ? null : (
             <p className="px-2 py-6 text-center text-[12px] text-content/45">
               {query
                 ? "No matching models"
@@ -336,6 +348,7 @@ export function QuickModelSelector({
                   : "Loading models…"}
             </p>
           )}
+          <UnavailableModelOptions models={unavailable} offset={models.length} active={active} onActive={setActive} listId={listId} />
         </div>
         {effort && effort.options.length > 0 ? (
           <div className="shrink-0 border-t border-stroke px-4 pb-3 pt-2">

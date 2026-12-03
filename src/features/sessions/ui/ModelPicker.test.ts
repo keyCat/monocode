@@ -128,6 +128,47 @@ function inputText(input: HTMLInputElement, value: string) {
 }
 
 describe("model picker", () => {
+  it("explains advertised third-party models without picking or starring them", () => {
+    const onChange = vi.fn();
+    setHarnessModels("antigravity", [
+      { id: "antigravity:claude-opus", harness: "antigravity", name: "Claude Opus" },
+      { id: "antigravity:gemini-pro", harness: "antigravity", name: "Gemini Pro" },
+    ]);
+    act(() => root.render(createElement(ModelPicker, {
+      harness: "antigravity", model: "antigravity:gemini-pro", values: {}, hideSettings: true,
+      onChange, onSettingsChange: vi.fn(),
+    })));
+    act(() => container.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')!.click());
+    hover(container.querySelector('[role="tab"][aria-label="Antigravity"]')!);
+    const search = container.querySelector<HTMLInputElement>('[aria-label="Search models"]')!;
+    const options = container.querySelectorAll<HTMLButtonElement>('[role="option"]');
+    expect([...options].map((row) => row.textContent)).toEqual(["Gemini Pro", "Claude Opus"]);
+    const blocked = options[1];
+    const group = blocked.closest('[role="group"]')!;
+    expect(group.getAttribute("aria-label")).toBe("Unavailable in MonoCode");
+    expect(blocked.getAttribute("aria-disabled")).toBe("true");
+    hover(blocked);
+    expect(group.querySelector('[role="tooltip"]')?.textContent).toContain("supports Gemini");
+    hover(options[0].parentElement!);
+    expect(group.querySelector('[role="tooltip"]')).toBeNull();
+    keyDown(search, "ArrowDown");
+    expect(search.getAttribute("aria-activedescendant")).toBe(blocked.id);
+    expect(group.querySelector('[role="tooltip"]')?.textContent).toContain("only in selected editors");
+    keyDown(search, "Enter");
+    act(() => blocked.click());
+    keyDown(blocked, " ");
+    expect(onChange).not.toHaveBeenCalled();
+    expect(group.querySelector('[aria-label="Add to favorites"]')).toBeNull();
+    inputText(search, "opus");
+    expect(container.querySelectorAll('[role="option"]')).toHaveLength(1);
+    expect(container.textContent).not.toContain("No matching models");
+    keyDown(search, "Enter");
+    expect(onChange).not.toHaveBeenCalled();
+    inputText(search, "gemini");
+    keyDown(search, "Enter");
+    expect(onChange).toHaveBeenCalledWith("antigravity", "antigravity:gemini-pro");
+  });
+
   it("shows the model name and effort in the combined picker", () => {
     const onChange = vi.fn();
     const onSettingsChange = vi.fn();
