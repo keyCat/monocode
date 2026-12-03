@@ -416,6 +416,8 @@ impl Protocol {
         self.acp.drain_deadline = None;
         self.acp.drain_finish = None;
         self.acp.last_text = false;
+        self.acp.question_calls.clear();
+        self.acp.question_answer = None;
         let setup = self.acp.setup.clone();
         self.acp_options(&setup)?;
         self.acp_next(stdin)
@@ -1914,6 +1916,39 @@ mod tests {
         assert!(p.acp.question_answer.is_none());
         assert!(p.questions.is_empty());
         assert!(p.done);
+    }
+
+    #[test]
+    fn antigravity_warm_turn_does_not_reuse_question_ids_or_answers() {
+        let mut p = protocol(Kind::Antigravity);
+        p.acp.session = "s".into();
+        p.acp.question_calls.insert("ask".into());
+        p.acp.question_answer = Some("answer from the previous turn".into());
+
+        let mut out = Vec::new();
+        p.acp_resume_warm(&mut out).unwrap();
+        let mode = last(&mut out);
+        assert_eq!(mode["method"], "session/set_mode");
+        p.frame(json!({"id": mode["id"], "result": {}}), &mut out)
+            .unwrap();
+        assert_eq!(last(&mut out)["method"], "session/prompt");
+        assert!(p.acp.question_answer.is_none());
+
+        let update = json!({
+            "sessionUpdate": "tool_call", "toolCallId": "ask", "name": "ask_question",
+            "rawInput": {"questions": [{"question": "Which file?", "options": ["A", "B"]}]}
+        });
+        let events = p
+            .frame(
+                json!({"method": "session/update", "params": {"sessionId": "s", "update": update}}),
+                &mut out,
+            )
+            .unwrap();
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, Event::Question(_)))
+        );
     }
 
     #[test]
